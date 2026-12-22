@@ -22,7 +22,7 @@ export const { config, configSave } = await makeConfig("WeixinOC", {
     typing_ttl_time: 180000,        // e.send_typing() 的“正在输入”状态持续时间(ms)
     login_max_wait: 300000,  // 扫码登录最长等待(ms)
     verify_send_message_id: true,  // sendmessage 未返回 message_id 时告警（消息可能被静默丢弃）
-    ignore_message_types: [2],  // 忽略的入站 message_type（2 = Bot 自己发出的消息，避免回声环）
+    ignore_message_types: [],  // 忽略的入站 message_type 列表；需要防回声环时填 [2]（Bot 自己发出的消息）
     // 账号配置 (扫码登录后会自动保存)
     accounts: [],  // { bot_id, token, account_id, user_id, nickname, base_url }
     debug: false,

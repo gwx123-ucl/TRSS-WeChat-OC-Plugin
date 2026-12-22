@@ -92,7 +92,7 @@ pnpm install -C plugins/TRSS-WeChat-OC-Plugin
 | `typing_ttl_time` | `180000` | “正在输入”最长持续时间(ms) |
 | `login_max_wait` | `300000` | 扫码登录最长等待(ms) |
 | `verify_send_message_id` | `true` | `sendmessage` 未返回 `message_id` 时告警 |
-| `ignore_message_types` | `[2]` | 忽略的入站 `message_type`（2 = Bot 自身消息，避免回声环） |
+| `ignore_message_types` | `[]` | 忽略的入站 `message_type` 列表；需要防回声环时可填 `[2]`（Bot 自身消息）。默认不过滤，避免误丢正常消息 |
 | `debug` | `false` | 调试日志 |
 
 账号级字段（`accounts[]`）：`bot_id`、`token`、`account_id`、`user_id`、`nickname`、`base_url`、`isDisable`、`allow_download`。
