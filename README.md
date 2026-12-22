@@ -15,7 +15,7 @@
 | 私聊收发视频       | ✅    |                                     |
 | 私聊收发文件       | ✅    |                                     |
 | 私聊接收语音       | ⚠️    | Bot 接收后转文字                    |
-| 私聊发送语音       | ⚠️    | Bot 以文件发送                      |
+| 私聊发送语音       | ✅    | 原生语音（SILK，`media_type=4` + `voice_item`）；转码失败自动降级为文件 |
 | 合并转发消息       | ⚠️    | 降级为多条消息发送                  |
 | 接收引用消息多媒体 | ⚠️    | 多媒体为 `base64://` 数组[^1]       |
 | 接收消息多媒体     | ⚠️    | `e.img` 为 `base64://` 数组[^1]     |
@@ -55,6 +55,9 @@ git clone https://github.com/AIGC-Yunzai/TRSS-WeChat-OC-Plugin.git ./plugins/TRS
 pnpm install -C plugins/TRSS-WeChat-OC-Plugin
 ```
 
+> [!NOTE]
+> `silk-wasm` 为可选依赖（`optionalDependencies`），用于把音频编码成微信语音 SILK。未安装或转码失败时，语音会自动降级为文件发送，不影响插件其它功能。
+
 ## 指令
 
 | 指令                     | 说明               |
@@ -93,6 +96,9 @@ pnpm install -C plugins/TRSS-WeChat-OC-Plugin
 | `login_max_wait` | `300000` | 扫码登录最长等待(ms) |
 | `verify_send_message_id` | `true` | `sendmessage` 未返回 `message_id` 时告警 |
 | `ignore_message_types` | `[]` | 忽略的入站 `message_type` 列表；需要防回声环时可填 `[2]`（Bot 自身消息）。默认不过滤，避免误丢正常消息 |
+| `voice_send_mode` | `auto` | 语音发送方式：`auto`=优先原生语音（失败自动降级为文件）、`native`=仅原生、`file`=仅文件（兼容旧行为） |
+| `voice_sample_rate` | `24000` | 语音转码采样率（silk-wasm 支持 8000/12000/16000/24000/32000/44100/48000） |
+| `voice_ffmpeg_path` | `ffmpeg` | 非 SILK/WAV 音频（mp3/amr/ogg 等）转码用的 ffmpeg 可执行文件 |
 | `debug` | `false` | 调试日志 |
 
 账号级字段（`accounts[]`）：`bot_id`、`token`、`account_id`、`user_id`、`nickname`、`base_url`、`isDisable`、`allow_download`。
@@ -135,12 +141,39 @@ pnpm install -C plugins/TRSS-WeChat-OC-Plugin
 node --test        # 或 pnpm test
 ```
 
-覆盖 `model/Protocol.js`（协议常量、错误分类、登录状态机）、`model/Aes.js`（含 FIPS-197 标准向量）、`model/Client.js`（请求头、重试、CDN 加解密、登录回退）、`model/Media.js`、`model/StateStore.js`、`model/UpdateProcessor.js`。测试不依赖云崽运行时，也不需要安装依赖即可运行。
+覆盖 `model/Protocol.js`（协议常量、错误分类、登录状态机）、`model/Aes.js`（含 FIPS-197 标准向量）、`model/Client.js`（请求头、重试、CDN 加解密、登录回退）、`model/Media.js`、`model/Voice.js`（SILK/WAV 识别与编码）、`model/StateStore.js`、`model/UpdateProcessor.js`。测试不依赖云崽运行时；未安装 `silk-wasm` 时语音编码相关用例会自动跳过。
+
+## 语音发送（v1.2.0）
+
+协议依据（官方 `openclaw-weixin` 的 `api/types.ts`）：上传 `media_type=4`（`UploadMediaType.VOICE`），消息项 `type=3`（`MessageItemType.VOICE`）：
+
+```json
+{
+  "type": 3,
+  "voice_item": {
+    "media": { "encrypt_query_param": "...", "aes_key": "...", "encrypt_type": 1 },
+    "encode_type": 6,
+    "bits_per_sample": 16,
+    "sample_rate": 24000,
+    "playtime": 1000
+  }
+}
+```
+
+处理链路：
+
+1. 输入已是 SILK（`\x02#!SILK_V3` / `#!SILK_V3`）→ 直接上传发送；
+2. 单声道 16bit WAV → `silk-wasm` 直接编码；
+3. 其它格式（mp3 / amr / ogg / 多声道 WAV）→ `ffmpeg` 转 `pcm_s16le` 单声道后再编码；
+4. 任一步失败（缺 `silk-wasm`、缺 `ffmpeg`、编码报错、上传报错）→ 按 `voice_send_mode` 决定降级为文件发送（`auto`）或直接报错（`native`）。
+
+`encode_type` 固定为 `6`（silk），`bits_per_sample=16`，`sample_rate` 取实际编码采样率，`playtime` 为毫秒时长（无法解析时省略该字段）。
 
 ## 升级须知
 
 - 云崽 `makeConfig` 以已存在的 `config/WeixinOC.yaml` 为准，**新增字段会取默认值，但已存在字段的旧值不会被覆盖**。从旧版本升级时建议手动确认：`long_poll_grace_ms`（建议 5000）、`typing_ticket_ttl`（建议 86400000）。
 - `channel_version` 默认改为语义化版本 `2.4.10`；若要回退旧行为可显式设为 `yunzai`。
+- 适配器版本 `v1.2.0`：新增原生语音发送（`voice_send_mode` / `voice_sample_rate` / `voice_ffmpeg_path`），默认 `auto`（优先原生、失败降级为文件），与旧行为兼容；新增可选依赖 `silk-wasm`。
 - 适配器版本 `v1.1.0`：协议客户端已抽到 `model/Client.js`，AES 工具抽到 `model/Aes.js`，插件不再在 `index.js` 内联请求实现。
 
 ## 支持与贡献

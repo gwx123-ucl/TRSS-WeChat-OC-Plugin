@@ -1,6 +1,6 @@
 {
   "name": "trss-wechat-oc-plugin",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "Yunzai adapter plugin for WeChat personal account via ilink protocol",
   "main": "index.js",
   "type": "module",
@@ -20,5 +20,8 @@
   "dependencies": {
     "node-fetch": "^3.0.0",
     "qrcode": "^1.5.3"
+  },
+  "optionalDependencies": {
+    "silk-wasm": "^3.7.1"
   }
 }

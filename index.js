@@ -26,12 +26,13 @@ import {
   parseLoginStatus,
   parseVersion,
 } from "./model/Protocol.js"
+import { encodeToSilk, SILK_ENCODE_TYPE } from "./model/Voice.js"
 
 // 适配器实现
 export const adapter = new class WeixinOCAdapter {
   id = "WeixinOC"
   name = "微信个人号"
-  version = "v1.1.0"
+  version = "v1.2.0"
 
   constructor() {
     // 存储 bot 实例
@@ -824,6 +825,49 @@ export const adapter = new class WeixinOCAdapter {
     }
   }
 
+  /** 语音原生发送：转 SILK -> media_type=4 上传 -> voice_item（失败返回 null，由调用方降级为文件） */
+  async _buildVoiceItem(botId, file, toUserId, data = {}) {
+    if (!file) return null
+
+    const maxBytes = Math.max(Number(config.media_max_size_mb) || 100, 1) * 1024 * 1024
+    const resolved = await resolveMediaRef(file, {
+      timeoutMs: config.api_timeout,
+      maxBytes,
+      fileName: data.name || data.file_name,
+    })
+
+    const converted = await encodeToSilk(resolved.buffer, {
+      sampleRate: config.voice_sample_rate,
+      ffmpegPath: config.voice_ffmpeg_path || "ffmpeg",
+      timeoutMs: config.api_timeout,
+    })
+    if (!converted.ok) {
+      Bot.makeLog("warn", `语音转 SILK 失败: ${converted.reason}`, botId, true)
+      return null
+    }
+
+    const { media } = await this.uploadMedia(botId, converted.silk, toUserId, {
+      kind: "voice",
+      fileName: "voice.silk",
+    })
+
+    const voiceItem = {
+      type: 3,
+      voice_item: {
+        media,
+        encode_type: SILK_ENCODE_TYPE,
+        bits_per_sample: 16,
+        sample_rate: converted.sampleRate,
+      },
+    }
+    if (converted.duration) voiceItem.voice_item.playtime = Math.round(converted.duration)
+
+    if (config.debug) {
+      logger.mark(`语音原生发送: source=${converted.source} bytes=${converted.silk.length} playtime=${converted.duration || 0}`)
+    }
+    return voiceItem
+  }
+
   // 上传文件到微信 CDN
   async uploadMedia(botId, file, toUserId = "", options = {}) {
     const bot = Bot[botId]
@@ -851,7 +895,8 @@ export const adapter = new class WeixinOCAdapter {
 
     // 消息段的语义决定上传类型，文件内容仅用于校验格式与保留扩展名。
     const expectedKind = options.kind || resolved.kind
-    const mediaType = expectedKind === "image" ? 1 : expectedKind === "video" ? 2 : 3
+    const mediaType =
+      expectedKind === "image" ? 1 : expectedKind === "video" ? 2 : expectedKind === "voice" ? 4 : 3
 
     // 获取上传 URL
     const uploadUrlRes = await bot.client.getUploadUrl({
@@ -1033,10 +1078,32 @@ export const adapter = new class WeixinOCAdapter {
           }
           break
 
-        case "record":
-          // 云崽传来的语音：因微信不支持随意格式发送语音块，将其作为文件发送给微信端
+        case "record": {
+          const userId = data.user_id?.replace(/^wx_/, "") || ""
+          const voiceMode = String(config.voice_send_mode || "auto").toLowerCase()
+
+          // 优先按协议原生发送语音（voice_item + media_type=4）
+          if (voiceMode !== "file") {
+            try {
+              const voiceItem = await this._buildVoiceItem(data.self_id, i.data.file || i.data.url, userId, i.data)
+              if (voiceItem) {
+                msgs.push({ type: "record", ...i.data })
+                itemList.push(voiceItem)
+                break
+              }
+            } catch (err) {
+              Bot.makeLog("warn", `语音原生发送失败: ${err.message}`, `${data.self_id} => ${data.user_id}`, true)
+            }
+
+            if (voiceMode === "native") {
+              Bot.makeLog("error", "语音原生发送失败（voice_send_mode=native）", `${data.self_id} => ${data.user_id}`, true)
+              itemList.push({ type: 1, text_item: { text: "[语音发送失败]" } })
+              break
+            }
+          }
+
+          // 降级：作为文件发送
           try {
-            const userId = data.user_id?.replace(/^wx_/, "") || ""
             const { media, rawSize, fileName } = await this.uploadMedia(
               data.self_id,
               i.data.file || i.data.url,
@@ -1057,6 +1124,7 @@ export const adapter = new class WeixinOCAdapter {
             itemList.push({ type: 1, text_item: { text: "[语音上传失败]" } })
           }
           break
+        }
 
         case "at":
         case "reply":

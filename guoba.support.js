@@ -253,6 +253,41 @@ export function supportGuoba() {
           },
         },
         {
+          field: "voice_send_mode",
+          label: "语音发送方式",
+          component: "Select",
+          bottomHelpMessage: "auto=优先原生语音（失败自动降级为文件）；native=仅原生；file=仅文件（兼容旧行为）",
+          componentProps: {
+            options: [
+              { label: "自动（推荐）", value: "auto" },
+              { label: "仅原生语音", value: "native" },
+              { label: "仅文件", value: "file" },
+            ],
+          },
+        },
+        {
+          field: "voice_sample_rate",
+          label: "语音采样率",
+          helpMessage: "单位：Hz",
+          component: "InputNumber",
+          bottomHelpMessage: "silk-wasm 支持 8000/12000/16000/24000/32000/44100/48000",
+          componentProps: {
+            min: 8000,
+            max: 48000,
+            step: 1000,
+            placeholder: 24000,
+          },
+        },
+        {
+          field: "voice_ffmpeg_path",
+          label: "ffmpeg 路径",
+          component: "Input",
+          bottomHelpMessage: "非 SILK/WAV 音频（mp3/amr/ogg 等）转码需要 ffmpeg；不可用时自动降级为文件发送",
+          componentProps: {
+            placeholder: "ffmpeg",
+          },
+        },
+        {
           field: "debug",
           label: "debug 模式",
           component: "Switch",

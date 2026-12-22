@@ -23,6 +23,10 @@ export const { config, configSave } = await makeConfig("WeixinOC", {
     login_max_wait: 300000,  // 扫码登录最长等待(ms)
     verify_send_message_id: true,  // sendmessage 未返回 message_id 时告警（消息可能被静默丢弃）
     ignore_message_types: [],  // 忽略的入站 message_type 列表；需要防回声环时填 [2]（Bot 自己发出的消息）
+    // 语音发送：auto=优先原生语音（失败自动降级为文件） / native=仅原生 / file=仅文件
+    voice_send_mode: "auto",
+    voice_sample_rate: 24000,  // 语音转码采样率（silk-wasm 支持 8000/12000/16000/24000/32000/44100/48000）
+    voice_ffmpeg_path: "ffmpeg",  // 非 SILK/WAV 音频（mp3/amr/ogg 等）转码用的 ffmpeg
     // 账号配置 (扫码登录后会自动保存)
     accounts: [],  // { bot_id, token, account_id, user_id, nickname, base_url }
     debug: false,
