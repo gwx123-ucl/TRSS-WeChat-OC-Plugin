@@ -1,7 +1,17 @@
 import fs from "node:fs/promises"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
-import fetch from "node-fetch"
+
+let cachedFetch = null
+
+/** 延迟加载 node-fetch：单测可注入 fetchImpl，运行时行为不变 */
+async function loadDefaultFetch() {
+  if (!cachedFetch) {
+    const mod = await import("node-fetch")
+    cachedFetch = mod.default || mod
+  }
+  return cachedFetch
+}
 
 const FORMAT_INFO = {
   jpg: { mimeType: "image/jpeg", extension: ".jpg", kind: "image" },
@@ -169,7 +179,7 @@ export function sanitizeMediaLogText(value) {
 
 export async function resolveMediaRef(mediaRef, options = {}) {
   const {
-    fetchImpl = fetch,
+    fetchImpl,
     timeoutMs = 15000,
     maxBytes = 100 * 1024 * 1024,
     fileName: suppliedFileName = "",
@@ -209,7 +219,8 @@ export async function resolveMediaRef(mediaRef, options = {}) {
         const timeout = setTimeout(() => controller.abort(), Math.max(Number(timeoutMs) || 15000, 1))
         let response
         try {
-          response = await fetchImpl(parsedUrl, {
+          const doFetch = fetchImpl || (await loadDefaultFetch())
+          response = await doFetch(parsedUrl, {
             signal: controller.signal,
             size: maxBytes,
           })

@@ -1,7 +1,6 @@
 logger.info(logger.yellow("- 正在加载 微信个人号 适配器插件"))
 
 import fs from "fs"
-import fetch from "node-fetch"
 import crypto from "crypto"
 import QRCode from "qrcode"
 import {
@@ -16,252 +15,23 @@ import {
 } from "./model/Media.js"
 import { WeixinStateStore } from "./model/StateStore.js"
 import { processUpdateBatch } from "./model/UpdateProcessor.js"
-
-// 工具函数：AES 加密/解密
-const AESUtils = {
-  getAlgorithm(key) {
-    switch (key.length) {
-      case 16:
-        return "aes-128-ecb"
-      case 24:
-        return "aes-192-ecb"
-      case 32:
-        return "aes-256-ecb"
-      default:
-        throw new Error(`Unsupported AES key length: ${key.length}`)
-    }
-  },
-
-  // PKCS7 填充 - 与Python cryptography 库兼容
-  pkcs7Pad(data, blockSize = 16) {
-    const padLen = blockSize - (data.length % blockSize)
-    // 当数据长度正好是blockSize倍数时，添加一个完整block的填充
-    return Buffer.concat([data, Buffer.alloc(padLen, padLen)])
-  },
-
-  // PKCS7 去填充
-  pkcs7Unpad(data, blockSize = 16) {
-    if (!data || data.length === 0) return data
-    const padLen = data[data.length - 1]
-    if (padLen <= 0 || padLen > blockSize) return data
-    return data.slice(0, -padLen)
-  },
-
-  // AES ECB 加密 (手动填充，禁用自动填充)
-  encrypt(data, key) {
-    const cipher = crypto.createCipheriv(AESUtils.getAlgorithm(key), key, null)
-    cipher.setAutoPadding(false)  // 禁用自动填充，因为我们已经手动填充了
-    const encrypted = Buffer.concat([cipher.update(data), cipher.final()])
-    return encrypted
-  },
-
-  // AES ECB 解密 (手动去填充，禁用自动填充)
-  decrypt(data, key) {
-    const decipher = crypto.createDecipheriv(AESUtils.getAlgorithm(key), key, null)
-    decipher.setAutoPadding(false)  // 禁用自动填充
-    const decrypted = Buffer.concat([decipher.update(data), decipher.final()])
-    return AESUtils.pkcs7Unpad(decrypted)  // 手动去填充
-  },
-}
-
-// 微信 OC 客户端
-class WeixinClient {
-  constructor(options) {
-    this.id = options.id
-    this.baseUrl = options.baseUrl || config.base_url
-    this.cdnBaseUrl = options.cdnBaseUrl || config.cdn_base_url
-    this.apiTimeout = options.apiTimeout || config.api_timeout
-    this.token = options.token || null
-  }
-
-  // 构建请求头
-  _buildHeaders(tokenRequired = false) {
-    const headers = {
-      "Content-Type": "application/json",
-      "AuthorizationType": "ilink_bot_token",
-      "X-WECHAT-UIN": Buffer.from(String(Math.floor(Math.random() * 4294967296))).toString("base64"),
-    }
-    if (tokenRequired && this.token) {
-      headers["Authorization"] = `Bearer ${this.token}`
-    }
-    return headers
-  }
-
-  // HTTP 请求
-  async request(method, endpoint, options = {}) {
-    let url = `${this.baseUrl}/${endpoint.replace(/^\//, "")}`
-    const headers = { ...this._buildHeaders(options.tokenRequired), ...options.headers }
-
-    const fetchOptions = {
-      method,
-      headers,
-      timeout: options.timeout || this.apiTimeout,
-    }
-
-    if (options.params) {
-      const urlObj = new URL(url)
-      for (const [key, value] of Object.entries(options.params)) {
-        urlObj.searchParams.set(key, value)
-      }
-      url = urlObj.toString()
-    }
-
-    if (options.body) {
-      fetchOptions.body = JSON.stringify(options.body)
-    }
-
-    const response = await fetch(url, fetchOptions)
-    const text = await response.text()
-
-    if (!response.ok) {
-      throw new Error(`HTTP ${response.status}: ${text}`)
-    }
-
-    const json = text ? JSON.parse(text) : {}
-
-    // 处理 iLink 特有的应用层报错，防范嵌套层级
-    if (json && typeof json === 'object') {
-      const ret = parseInt(json.ret ?? json.base_info?.ret ?? json.base_response?.ret ?? 0)
-      const errcode = parseInt(json.errcode ?? json.base_info?.errcode ?? json.base_response?.errcode ?? 0)
-      if (ret !== 0 || errcode !== 0) {
-        const errmsg = json.errmsg || json.base_info?.errmsg || json.base_response?.errmsg || 'none'
-        throw new Error(`iLink API Error: ret=${ret}, errcode=${errcode}, errmsg=${errmsg}`)
-      }
-    }
-
-    return json
-  }
-
-  // 获取登录二维码
-  async getQRCode() {
-    return this.request("GET", "ilink/bot/get_bot_qrcode", {
-      params: { bot_type: config.bot_type },
-      timeout: 15000,
-    })
-  }
-
-  // 轮询二维码状态
-  async pollQRStatus(qrcode) {
-    return this.request("GET", "ilink/bot/get_qrcode_status", {
-      params: { qrcode },
-      timeout: config.long_poll_timeout,
-      headers: { "iLink-App-ClientVersion": "1" },
-    })
-  }
-
-  // 获取消息更新 (长轮询)
-  async getUpdates(syncBuf) {
-    return this.request("POST", "ilink/bot/getupdates", {
-      body: {
-        base_info: { channel_version: "yunzai" },
-        get_updates_buf: syncBuf || "",
-      },
-      tokenRequired: true,
-      timeout: config.long_poll_timeout,
-    })
-  }
-
-  // 发送消息
-  async sendMessage(toUserId, itemList, contextToken) {
-    return this.request("POST", "ilink/bot/sendmessage", {
-      body: {
-        base_info: { channel_version: "yunzai" },
-        msg: {
-          from_user_id: "",
-          to_user_id: toUserId,
-          client_id: crypto.randomUUID().replace(/-/g, ""),
-          message_type: 2,
-          message_state: 2,
-          context_token: contextToken,
-          item_list: itemList,
-        },
-      },
-      tokenRequired: true,
-    })
-  }
-
-  // 获取上传 URL
-  async getUploadUrl(params) {
-    return this.request("POST", "ilink/bot/getuploadurl", {
-      body: params,
-      tokenRequired: true,
-    })
-  }
-
-  // 上传文件到 CDN
-  async uploadToCdn(uploadFullUrl, uploadParam, fileKey, aesKeyHex, fileBuffer) {
-    const key = Buffer.from(aesKeyHex, "hex")
-    const paddedData = AESUtils.pkcs7Pad(fileBuffer)
-    const encrypted = AESUtils.encrypt(paddedData, key)
-
-    if (config.debug) {
-      logger.mark(`CDN上传: rawSize=${fileBuffer.length}, paddedSize=${paddedData.length}, encryptedSize=${encrypted.length}`)
-      logger.mark(`CDN上传: aesKeyHex=[redacted], keyLength=${key.length}`)
-    }
-
-    let url
-    if (uploadFullUrl) {
-      url = uploadFullUrl
-    } else if (uploadParam) {
-      url = `${this.cdnBaseUrl}/upload?encrypted_query_param=${encodeURIComponent(uploadParam)}&filekey=${encodeURIComponent(fileKey)}`
-    } else {
-      throw new Error("CDN upload URL missing (need upload_full_url or upload_param)")
-    }
-
-    const response = await fetch(url, {
-      method: "POST",
-      body: encrypted,
-      headers: { "Content-Type": "application/octet-stream" },
-      timeout: this.apiTimeout,
-    })
-
-    if (!response.ok) {
-      const text = await response.text()
-      throw new Error(`CDN upload failed: ${response.status} ${text}`)
-    }
-
-    return response.headers.get("x-encrypted-param")
-  }
-
-  // 从 CDN 下载文件
-  async downloadFromCdn(encryptedQueryParam) {
-    const url = `${this.cdnBaseUrl}/download?encrypted_query_param=${encodeURIComponent(encryptedQueryParam)}`
-    const response = await fetch(url, { timeout: this.apiTimeout })
-    if (!response.ok) throw new Error(`CDN download failed: ${response.status}`)
-    return Buffer.from(await response.arrayBuffer())
-  }
-
-  // 获取正在输入配置 (获取 ticket)
-  async getTypingConfig(userId, contextToken) {
-    return this.request("POST", "ilink/bot/getconfig", {
-      body: {
-        ilink_user_id: userId,
-        context_token: contextToken,
-        base_info: { channel_version: "yunzai" },
-      },
-      tokenRequired: true,
-    });
-  }
-
-  // 发送正在输入状态
-  async sendTypingState(userId, typingTicket, cancel = false) {
-    return this.request("POST", "ilink/bot/sendtyping", {
-      body: {
-        ilink_user_id: userId,
-        typing_ticket: typingTicket,
-        status: cancel ? 2 : 1, // 1: 正在输入, 2: 取消
-        base_info: { channel_version: "yunzai" },
-      },
-      tokenRequired: true,
-    });
-  }
-}
+import { AesUtils as AESUtils, parseMediaAesKey } from "./model/Aes.js"
+import { WeixinClient } from "./model/Client.js"
+import {
+  ErrorKind,
+  isSessionExpiredError,
+  isTimeoutError,
+  isTokenInvalidError,
+  isValidVerifyCode,
+  parseLoginStatus,
+  parseVersion,
+} from "./model/Protocol.js"
 
 // 适配器实现
 export const adapter = new class WeixinOCAdapter {
   id = "WeixinOC"
   name = "微信个人号"
-  version = "v1.0.2"
+  version = "v1.1.0"
 
   constructor() {
     // 存储 bot 实例
@@ -534,21 +304,7 @@ export const adapter = new class WeixinOCAdapter {
   }
 
   _decodeMediaAesKey(aesKey) {
-    if (!aesKey || typeof aesKey !== "string") return null
-    const trimmed = aesKey.trim()
-    if (!trimmed) return null
-    if (/^[0-9a-fA-F]{32}$/.test(trimmed) || /^[0-9a-fA-F]{48}$/.test(trimmed) || /^[0-9a-fA-F]{64}$/.test(trimmed)) {
-      return Buffer.from(trimmed, "hex")
-    }
-    try {
-      const decoded = Buffer.from(trimmed, "base64")
-      const decodedText = decoded.toString("utf8").trim()
-      if (/^[0-9a-fA-F]{32}$/.test(decodedText) || /^[0-9a-fA-F]{48}$/.test(decodedText) || /^[0-9a-fA-F]{64}$/.test(decodedText)) {
-        return Buffer.from(decodedText, "hex")
-      }
-      if ([16, 24, 32].includes(decoded.length)) return decoded
-    } catch { }
-    return null
+    return parseMediaAesKey(aesKey)
   }
 
   /**
@@ -897,6 +653,9 @@ export const adapter = new class WeixinOCAdapter {
           await bot.client.sendTypingState(userId.replace(/^wx_/, ""), state.ticket, false);
         }
       } catch (err) {
+        // ticket 可能已失效：清空后下一轮续期会重新 getconfig
+        state.ticket = null
+        state.expire = 0
         logger.error(`[微信个人号] 发送正在输入状态失败: ${err.message}`);
       }
     };
@@ -957,6 +716,17 @@ export const adapter = new class WeixinOCAdapter {
     const clientId = msg.client_id || ""
 
     // 消息去重：使用 msg_id + client_id 组合
+    if (!fromUserId) {
+      if (config.debug) logger.mark("[微信个人号] 忽略缺少 from_user_id 的消息")
+      return
+    }
+
+    const messageType = Number(msg.message_type)
+    if (Array.isArray(config.ignore_message_types) && config.ignore_message_types.includes(messageType)) {
+      if (config.debug) logger.mark(`[微信个人号] 忽略 message_type=${messageType} 的消息`)
+      return
+    }
+
     const dedupKey = `${botId}:${messageId}:${clientId}`
     if (this._messageCache.has(dedupKey)) return
 
@@ -1077,7 +847,7 @@ export const adapter = new class WeixinOCAdapter {
     const fileKey = crypto.randomUUID().replace(/-/g, "")
     const aesKeyHex = crypto.randomUUID().replace(/-/g, "")
     const rawMd5 = crypto.createHash("md5").update(fileBuffer).digest("hex")
-    const cipherSize = fileBuffer.length + (16 - (fileBuffer.length % 16) || 16)
+    const cipherSize = AESUtils.aesPaddedSize(fileBuffer.length)
 
     // 消息段的语义决定上传类型，文件内容仅用于校验格式与保留扩展名。
     const expectedKind = options.kind || resolved.kind
@@ -1093,7 +863,6 @@ export const adapter = new class WeixinOCAdapter {
       filesize: cipherSize,
       no_need_thumb: true,
       aeskey: aesKeyHex,
-      base_info: { channel_version: "yunzai" },
     })
 
     if (config.debug)
@@ -1385,13 +1154,21 @@ export const adapter = new class WeixinOCAdapter {
       }
       const sendResults = []
       for (const batch of messageBatches) {
-        sendResults.push(
-          await Bot[botId].client.sendMessage(
-            data.user_id.replace(/^wx_/, ""),
-            batch,
-            contextToken,
-          ),
+        const sendResult = await Bot[botId].client.sendMessage(
+          data.user_id.replace(/^wx_/, ""),
+          batch,
+          contextToken,
         )
+        const sentMessageId = sendResult?.message_id || sendResult?.msg_id
+        if (config.verify_send_message_id !== false && !sentMessageId) {
+          Bot.makeLog(
+            "warn",
+            "sendmessage 未返回 message_id，消息可能被静默丢弃，建议重新登录该账号",
+            `${data.self_id} => ${data.user_id}`,
+            true,
+          )
+        }
+        sendResults.push(sendResult)
       }
       const result = sendResults[0] || {}
 
@@ -1414,7 +1191,15 @@ export const adapter = new class WeixinOCAdapter {
       if (config.debug) logger.mark(`发送消息异常: ${err.message}`);
 
       let errMsg = err.message
-      if (errMsg.includes("ret=-2")) {
+      const contextExpired =
+        err?.ret === -2 ||
+        err?.kind === ErrorKind.PARAM ||
+        String(err?.message || "").includes("ret=-2")
+
+      if (isSessionExpiredError(err) || isTokenInvalidError(err)) {
+        await this.clearContextToken(botId, targetUserId)
+        errMsg = "登录凭证已失效，请重新扫码登录。"
+      } else if (contextExpired) {
         await this.clearContextToken(botId, targetUserId)
         errMsg = "上下文 contextToken 已过期，请先让对方给你发一条消息。"
       }
@@ -1498,59 +1283,75 @@ export const adapter = new class WeixinOCAdapter {
           commitSyncBuf: nextSyncBuf => this.setWxData(botId, "syncBuf", nextSyncBuf),
         })
       } catch (err) {
-        // iLink API 返回的 Token 失效校验
-        if (err.message?.includes("401") || err.message?.includes("403") || err.message?.includes("ret=100") || err.message?.includes("invalid token") || err.message?.includes("errcode=-14") || err.message?.includes("session timeout")) {
-          // 清除失效的 Token
-          const account = config.accounts.find(a => a.bot_id === botId)
-          if (account && bot.client.token === account.token) {
-            account.token = ""
-            account.isDisable = true
-            this.configSaveDebounced(account.user_id)
-          }
-
-          // 只有当当前的 Bot 还是自己时，才执行销毁
-          if (Bot[botId] === bot) {
-            await this.destroyBot(botId)
-          }
-
-          // 账号下线通知
-          const eventData = {
-            self_id: botId,
-            post_type: "system",
-            notice_type: "offline",
-            sub_type: "token",
-            time: Math.floor(Date.now() / 1000),
-            message: "微信 Token 已过期或在其他设备登录，账号已下线",
-            tag: "账号下线"
-          }
-          Bot.makeLog("info", `${eventData.tag || "账号下线"}：${err.message}`, botId)
-          Bot.sendMasterMsg(`[${eventData.self_id}] ${eventData.tag || "账号下线"}：${eventData.message}`)
-          Bot.em(`${eventData.post_type}.${eventData.notice_type}.${eventData.sub_type}`, eventData)
-
+        // 会话过期 / Token 失效：清空游标与上下文，标记失效并通知主人
+        if (isSessionExpiredError(err) || isTokenInvalidError(err)) {
+          await this._handleAccountOffline(botId, bot, err)
           break
         }
 
-        // 忽略普通的网络长轮询超时/主动截断
-        if (err.message?.includes("timeout") || err.name === "AbortError") {
-          continue
-        }
+        // 长轮询超时或连接被主动截断属于正常现象，立即续订
+        if (isTimeoutError(err)) continue
 
         // 其他网络波动异常（走自动重连逻辑）
-        errorCount++;
-        const sleepTime = Math.min(errorCount * 5000, 300000);
+        errorCount++
+        const sleepTime = Math.min(errorCount * 5000, 300000)
         Bot.makeLog("warn", `微信消息轮询断开 (尝试第${errorCount}次重连，休眠${sleepTime / 1000}s): ${err.message}`, botId)
         await Bot.sleep(sleepTime)
       }
     }
   }
 
-  // 连接微信
-  async connect(accountConfig = null) {
-    const client = new WeixinClient({
-      id: "temp",
-      baseUrl: config.base_url,
+  /** 按当前配置构造协议客户端（超时 / 重试 / 协议版本集中在这里） */
+  _createClient(options = {}) {
+    return new WeixinClient({
+      id: options.id || "weixin-oc",
+      baseUrl: options.baseUrl || config.base_url,
       cdnBaseUrl: config.cdn_base_url,
       apiTimeout: config.api_timeout,
+      longPollTimeout: (Number(config.long_poll_timeout) || 35000) + (Number(config.long_poll_grace_ms) || 0),
+      maxRetries: config.api_max_retries,
+      retryBaseMs: config.api_retry_base_ms,
+      channelVersion: config.channel_version,
+      appVersion: parseVersion(config.app_client_version),
+      botAgent: config.bot_agent,
+      token: options.token,
+      logger,
+    })
+  }
+
+  /** 会话过期 / Token 失效的统一收尾：清状态、标记失效、通知主人 */
+  async _handleAccountOffline(botId, bot, err) {
+    const account = config.accounts.find(a => a.bot_id === botId)
+    if (account && bot?.client?.token === account.token) {
+      account.token = ""
+      account.isDisable = true
+      this.configSaveDebounced(account.user_id)
+    }
+
+    // 清掉游标与 context_token，避免重新登录后串号或重复投递
+    await this.clearWxData(botId)
+
+    if (Bot[botId] === bot) await this.destroyBot(botId)
+
+    const eventData = {
+      self_id: botId,
+      post_type: "system",
+      notice_type: "offline",
+      sub_type: "token",
+      time: Math.floor(Date.now() / 1000),
+      message: "微信 Token 已过期或在其他设备登录，账号已下线",
+      tag: "账号下线",
+    }
+    Bot.makeLog("info", `${eventData.tag}：${err?.message || err}`, botId)
+    Bot.sendMasterMsg(`[${eventData.self_id}] ${eventData.tag}：${eventData.message}`)
+    Bot.em(`${eventData.post_type}.${eventData.notice_type}.${eventData.sub_type}`, eventData)
+  }
+
+  // 连接微信
+  async connect(accountConfig = null) {
+    const client = this._createClient({
+      id: "temp",
+      baseUrl: accountConfig?.base_url || config.base_url,
       token: accountConfig?.token,
     })
 
@@ -1574,11 +1375,11 @@ export const adapter = new class WeixinOCAdapter {
       if (config.debug)
         logger.mark(`[Token验证] 测试结果异常信息:\n${errorMsg}`)
 
-      if (errorMsg.includes("401") || errorMsg.includes("403") || errorMsg.includes("ret=100") || errorMsg.includes("invalid token") || errorMsg.includes("errcode=-14") || errorMsg.includes("session timeout")) {
+      if (isSessionExpiredError(err) || isTokenInvalidError(err)) {
         return { needLogin: true, client, error: `Token 已过期: ${err.message}` }
       }
 
-      if (errorMsg.includes("timeout") || err.name === "AbortError" || errorMsg.includes("ECONNRESET") || errorMsg.includes("fetch failed")) {
+      if (isTimeoutError(err) || err?.kind === ErrorKind.NETWORK) {
         // Token 大概率是正常的，仅仅是网络阻断或长连接挂起，跳过错误让其继续创建 Bot 并由底层重连接手
       } else {
         // 出现其他所有非正常的 API 报错
@@ -1660,13 +1461,21 @@ export const adapter = new class WeixinOCAdapter {
       }
       if (account.token) {
         Bot.makeLog("info", `正在连接微信账号: ${account.nickname || account.user_id}`, "WeixinOC")
-        const result = await this.connect(account)
+        let result
+        try {
+          result = await this.connect(account)
+        } catch (err) {
+          // 单个账号失败不影响其它账号上线
+          Bot.makeLog("error", `微信账号 [${account.nickname || account.user_id}] 连接失败: ${err.message}`, "WeixinOC")
+          continue
+        }
 
         // 启动时发现 Token 过期，直接清除，避免出现无法响应的僵尸账号
         if (result?.needLogin) {
           Bot.makeLog("mark", `微信账号 [${account.nickname || account.user_id}] 登录凭证已失效，请发送 #微信个人号登录 重新扫码！(原因: ${result.error})`, "WeixinOC")
           account.token = ""
           account.isDisable = true
+          await this.clearWxData(account.bot_id)
           needSave = true
         } else {
           await Bot.sleep(2000) // 错峰加载
@@ -1688,21 +1497,18 @@ export const adapter = new class WeixinOCAdapter {
     }
   }
 
-  // 扫码登录流程
-  async startLogin(e) {
-    const client = new WeixinClient({
-      id: "login",
-      baseUrl: config.base_url,
-      cdnBaseUrl: config.cdn_base_url,
-      apiTimeout: config.api_timeout,
-    })
+  // 扫码登录流程（完整状态机：wait / scaned / scaned_but_redirect / need_verifycode / confirmed / expired / denied / binded_redirect）
+  async startLogin(e, options = {}) {
+    const client = this._createClient({ id: "login" })
 
-    // 1. 获取二维码
+    // 1. 获取二维码（带上已登录 token，便于服务端识别“已绑定”场景）
     let qrcodeData
     try {
-      qrcodeData = await client.getQRCode()
-      if (config.debug)
-        logger.mark("二维码响应:", qrcodeData)
+      qrcodeData = await client.getQRCode({
+        botType: config.bot_type,
+        localTokenList: (config.accounts || []).map(account => account.token).filter(Boolean),
+      })
+      if (config.debug) logger.mark("二维码响应:", this._debugStringify(qrcodeData))
     } catch (err) {
       e.reply(`获取二维码失败: ${err.message}`, true)
       return false
@@ -1736,71 +1542,132 @@ export const adapter = new class WeixinOCAdapter {
     logger.mark(`[微信扫码登录] 如果无法在聊天查看图片，可复制此链接在浏览器访问: https://api.qrserver.com/v1/create-qr-code/?size=300x300&data=${encodeURIComponent(qrcodeUrl)}`)
 
     const startTime = Date.now()
-    const maxWait = 5 * 60 * 1000
+    const maxWait = Number(config.login_max_wait) || 5 * 60 * 1000
+    let redirectHost = ""
+    let verifyCode = ""
+    let notifiedScanned = false
 
     while (Date.now() - startTime < maxWait) {
       await Bot.sleep(config.qr_poll_interval)
+
+      let status
       try {
-        const status = await client.pollQRStatus(qrcode)
-        if (status.status === "confirmed") {
-          const existing = config.accounts.find(a => a.user_id === status.ilink_user_id)
-          let botId
-
-          if (existing) {
-            existing.token = status.bot_token
-            existing.account_id = status.ilink_bot_id
-            existing.nickname = existing.nickname || status.nickname || status.ilink_user_id
-            existing.isDisable = false
-            if (!existing.bot_id) existing.bot_id = this._getNextBotId()
-            botId = existing.bot_id
-
-            // 如果旧的 bot 实例还在运行，先销毁它
-            if (Bot[botId]) {
-              await this.destroyBot(botId)
-            }
-          } else {
-            botId = this._getNextBotId()
-            const accountConfig = {
-              bot_id: botId,
-              token: status.bot_token,
-              account_id: status.ilink_bot_id,
-              user_id: status.ilink_user_id,
-              nickname: status.nickname || status.ilink_user_id,
-            }
-            config.accounts.push(accountConfig)
-          }
-
-          await configSave()
-          const currentAccount = config.accounts.find(a => a.user_id === status.ilink_user_id)
-
-          // 创建 bot
-          const result = await this.createBot(currentAccount, new WeixinClient({
-            id: currentAccount.bot_id,
-            baseUrl: status.baseurl || config.base_url,
-            cdnBaseUrl: config.cdn_base_url,
-            apiTimeout: config.api_timeout,
-            token: currentAccount.token,
-          }))
-
-          if (result.success) {
-            e.reply(`微信登录成功:\n e.nickname: ${currentAccount.nickname}\n e.user_id: wx_${currentAccount.user_id}\n Bot.uin: ${currentAccount.bot_id}\n\n可用指令:\n #微信个人号列表\n #微信个人号设置昵称\n 在微信中发送 #设置主人`, true)
-          }
-          return true
-
-        } else if (status.status === "expired") {
-          e.reply("二维码已过期，请重新登录", true)
-          return false
-        }
+        status = await client.pollQRStatus(qrcode, { redirectHost, verifyCode })
       } catch (err) {
-        if (!err.message?.includes("timeout") && err.name !== "AbortError") {
+        // 长轮询超时 / 网络抖动都按“继续等待”处理
+        if (!isTimeoutError(err) && err?.kind !== ErrorKind.NETWORK) {
           logger.error("轮询二维码状态失败:", err)
         }
+        continue
       }
+
+      const parsed = parseLoginStatus(status, { defaultBaseUrl: config.base_url })
+
+      if (parsed.state === "confirmed") {
+        return await this._finishLogin(e, parsed)
+      }
+
+      if (parsed.state === "pending") {
+        if (parsed.redirectHost) redirectHost = parsed.redirectHost
+        if (!notifiedScanned && parsed.raw === "scaned") {
+          notifiedScanned = true
+          e.reply("已扫码，请在手机上确认登录", true)
+        }
+        continue
+      }
+
+      if (parsed.state === "need_verify_code") {
+        const code = await this._promptVerifyCode(e, options)
+        if (!code) {
+          e.reply("未提供验证码，登录已取消", true)
+          return false
+        }
+        verifyCode = code
+        continue
+      }
+
+      if (parsed.state === "retry") continue
+
+      // already_bound / verify_blocked / denied / expired / error
+      if (parsed.state === "already_bound") {
+        e.reply("该微信账号已绑定其它 Bot，请先在原设备解绑，或使用 #微信个人号列表 查看已登录账号", true)
+        return false
+      }
+      e.reply(parsed.message || "登录失败，请重试", true)
+      return false
     }
 
     e.reply("登录超时，请重新尝试", true)
     return false
   }
+
+  /** 登录成功后的落库与上线 */
+  async _finishLogin(e, parsed) {
+    const existing = config.accounts.find(account => account.user_id === parsed.userId)
+    let botId
+
+    if (existing) {
+      existing.token = parsed.token
+      existing.account_id = parsed.accountId
+      existing.base_url = parsed.baseUrl
+      existing.nickname = existing.nickname || parsed.nickname || parsed.userId
+      existing.isDisable = false
+      if (!existing.bot_id) existing.bot_id = this._getNextBotId()
+      botId = existing.bot_id
+
+      // 旧会话状态全部作废，避免游标 / 上下文串号
+      if (Bot[botId]) await this.destroyBot(botId)
+      await this.clearWxData(botId)
+    } else {
+      botId = this._getNextBotId()
+      config.accounts.push({
+        bot_id: botId,
+        token: parsed.token,
+        account_id: parsed.accountId,
+        user_id: parsed.userId,
+        nickname: parsed.nickname || parsed.userId,
+        base_url: parsed.baseUrl,
+      })
+    }
+
+    await configSave()
+    const currentAccount = config.accounts.find(account => account.user_id === parsed.userId)
+
+    const result = await this.createBot(
+      currentAccount,
+      this._createClient({
+        id: currentAccount.bot_id,
+        baseUrl: currentAccount.base_url || config.base_url,
+        token: currentAccount.token,
+      }),
+    )
+
+    if (result?.success) {
+      e.reply(
+        `微信登录成功:\n e.nickname: ${currentAccount.nickname}\n e.user_id: wx_${currentAccount.user_id}\n Bot.uin: ${currentAccount.bot_id}\n\n可用指令:\n #微信个人号列表\n #微信个人号设置昵称\n 在微信中发送 #设置主人`,
+        true,
+      )
+    }
+    return true
+  }
+
+  /** 需要验证码时，向发起登录的会话索要一次输入 */
+  async _promptVerifyCode(e, options = {}) {
+    if (typeof options.promptVerifyCode !== "function") return ""
+    let code = ""
+    try {
+      code = String(await options.promptVerifyCode() || "").trim()
+    } catch (err) {
+      logger.error("获取验证码失败:", err)
+      return ""
+    }
+    if (!isValidVerifyCode(code)) {
+      e.reply("验证码格式不正确（应为纯数字），登录已取消", true)
+      return ""
+    }
+    return code
+  }
+
 }
 
 // 注册适配器
@@ -1813,7 +1680,7 @@ if (!global.segment) {
 }
 let ret = [];
 const files = fs
-  .readdirSync('./plugins/TRSS-WeChat-OC-Plugin/apps')
+  .readdirSync(new URL('./apps', import.meta.url))
   .filter((file) => file.endsWith('.js'));
 files.forEach((file) => {
   ret.push(import(`./apps/${file}`))

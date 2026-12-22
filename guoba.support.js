@@ -108,6 +108,13 @@ export function supportGuoba() {
                 required: false,
                 bottomHelpMessage: "iLink 内部 Bot ID",
               },
+              {
+                field: "base_url",
+                label: "API 地址",
+                component: "Input",
+                required: false,
+                bottomHelpMessage: "扫码登录时服务端返回的 baseurl；留空则使用全局 base_url",
+              },
             ],
           },
         },
@@ -128,8 +135,6 @@ export function supportGuoba() {
           componentProps: {
             min: 1000,
             step: 1,
-          },
-          componentProps: {
             placeholder: 180000,
           },
         },
@@ -144,6 +149,107 @@ export function supportGuoba() {
             max: 1024,
             step: 1,
             placeholder: 100,
+          },
+        },
+        {
+          field: "channel_version",
+          label: "协议版本 (channel_version)",
+          component: "Input",
+          bottomHelpMessage: "写入请求体 base_info.channel_version，需为语义化版本号",
+          componentProps: {
+            placeholder: "2.4.10",
+          },
+        },
+        {
+          field: "app_client_version",
+          label: "客户端版本 (iLink-App-ClientVersion)",
+          component: "Input",
+          bottomHelpMessage: "按 0x00MMNNPP 编码后写入 iLink-App-ClientVersion 请求头",
+          componentProps: {
+            placeholder: "2.4.10",
+          },
+        },
+        {
+          field: "bot_agent",
+          label: "Bot Agent",
+          component: "Input",
+          bottomHelpMessage: "写入 base_info.bot_agent，用于服务端区分客户端",
+          componentProps: {
+            placeholder: "TRSS-Yunzai",
+          },
+        },
+        {
+          field: "long_poll_grace_ms",
+          label: "长轮询余量",
+          helpMessage: "单位：毫秒",
+          bottomHelpMessage: "客户端在服务端挂起时长之上额外等待的时间，避免与服务端同时超时",
+          component: "InputNumber",
+          componentProps: {
+            min: 0,
+            step: 1000,
+            placeholder: 5000,
+          },
+        },
+        {
+          field: "api_max_retries",
+          label: "幂等接口重试次数",
+          component: "InputNumber",
+          bottomHelpMessage: "getupdates / getconfig / getuploadurl 等幂等接口的最大重试次数（sendmessage 不重试）",
+          componentProps: {
+            min: 0,
+            max: 5,
+            step: 1,
+            placeholder: 2,
+          },
+        },
+        {
+          field: "api_retry_base_ms",
+          label: "重试退避基准",
+          helpMessage: "单位：毫秒",
+          component: "InputNumber",
+          bottomHelpMessage: "指数退避的基准间隔，实际间隔会带抖动",
+          componentProps: {
+            min: 100,
+            step: 100,
+            placeholder: 500,
+          },
+        },
+        {
+          field: "typing_ticket_ttl",
+          label: "输入状态 ticket 有效期",
+          helpMessage: "单位：毫秒",
+          bottomHelpMessage: "文档标注 typing_ticket 约 24h 有效；失效会在续期时自动重新获取",
+          component: "InputNumber",
+          componentProps: {
+            min: 10000,
+            step: 1000,
+            placeholder: 86400000,
+          },
+        },
+        {
+          field: "login_max_wait",
+          label: "扫码登录最长等待",
+          helpMessage: "单位：毫秒",
+          component: "InputNumber",
+          componentProps: {
+            min: 30000,
+            step: 1000,
+            placeholder: 300000,
+          },
+        },
+        {
+          field: "verify_send_message_id",
+          label: "校验发送回执",
+          component: "Switch",
+          bottomHelpMessage: "sendmessage 未返回 message_id 时告警（消息可能被静默丢弃）",
+        },
+        {
+          field: "ignore_message_types",
+          label: "忽略的入站消息类型",
+          component: "Input",
+          bottomHelpMessage: "逗号分隔的 message_type 列表，默认忽略 2（Bot 自身消息，避免回声环）",
+          componentProps: {
+            placeholder: "2",
           },
         },
         {

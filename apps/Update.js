@@ -2,6 +2,14 @@ import plugin from '../../../lib/plugins/plugin.js'
 import { createRequire } from 'module'
 import _ from 'lodash'
 import { Restart } from '../../other/restart.js'
+import { pluginRoot } from '../model/path.js'
+
+// 插件实际目录（兼容改名 / 软链 / 非默认安装路径）
+const PLUGIN_DIR = pluginRoot.replace(/\\/g, '/')
+
+/** 把命令串里写死的相对插件路径换成实际目录 */
+const resolvePluginPath = command =>
+    String(command).replaceAll('./plugins/TRSS-WeChat-OC-Plugin/', `"${PLUGIN_DIR}"/`)
 
 const require = createRequire(import.meta.url)
 const { exec, execSync } = require('child_process')
@@ -92,7 +100,7 @@ export class Update extends plugin {
         /** 获取上次提交的commitId，用于获取日志时判断新增的更新日志 */
         this.oldCommitId = await this.getcommitId('TRSS-WeChat-OC-Plugin')
         uping = true
-        let ret = await this.execSync(command)
+        let ret = await this.execSync(resolvePluginPath(command))
         uping = false
 
         if (ret.error) {
@@ -109,7 +117,7 @@ export class Update extends plugin {
         } else {
             // await this.reply('更新拉取完成，正在执行 pnpm i 安装依赖，请稍等...')
             uping = true
-            let pnpmRet = await this.execSync('cd ./plugins/TRSS-WeChat-OC-Plugin/ && pnpm i')
+            let pnpmRet = await this.execSync(resolvePluginPath('cd ./plugins/TRSS-WeChat-OC-Plugin/ && pnpm i'))
             uping = false
 
             if (pnpmRet.error) {
@@ -142,7 +150,7 @@ export class Update extends plugin {
 
         let logAll
         try {
-            logAll = await execSync(cm, { encoding: 'utf-8' })
+            logAll = await execSync(resolvePluginPath(cm), { encoding: 'utf-8' })
         } catch (error) {
             logger.error(error.toString())
             this.reply(error.toString())
@@ -181,7 +189,7 @@ export class Update extends plugin {
     async getcommitId(plugin = '') {
         let cm = `git -C ./plugins/${plugin}/ rev-parse --short HEAD`
 
-        let commitId = await execSync(cm, { encoding: 'utf-8' })
+        let commitId = await execSync(resolvePluginPath(cm), { encoding: 'utf-8' })
         commitId = _.trim(commitId)
 
         return commitId
@@ -197,7 +205,7 @@ export class Update extends plugin {
 
         let time = ''
         try {
-            time = await execSync(cm, { encoding: 'utf-8' })
+            time = await execSync(resolvePluginPath(cm), { encoding: 'utf-8' })
             time = _.trim(time)
         } catch (error) {
             logger.error(error.toString())

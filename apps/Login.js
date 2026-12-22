@@ -43,7 +43,18 @@ export class WeixinOC extends plugin {
     // 登录
     async Login() {
         const { adapter } = await import('../index.js')
-        await adapter.startLogin(this.e)
+        await adapter.startLogin(this.e, {
+            // 账号开启设备保护时，微信会要求输入安全验证码
+            promptVerifyCode: async () => {
+                await this.e.reply("该账号需要安全验证码，请在 120 秒内发送验证码：", true, { recallMsg: 119 })
+                if (typeof this.awaitContext !== "function") {
+                    this.reply("当前环境不支持上下文等待，无法输入验证码。", true)
+                    return ""
+                }
+                const eNew = await this.awaitContext()
+                return eNew?.msg?.trim?.() || ""
+            },
+        })
     }
 
     // 列表
